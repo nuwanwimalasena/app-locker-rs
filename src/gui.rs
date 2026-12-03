@@ -18,9 +18,24 @@ pub fn run_gui() -> Result<()> {
     eframe::run_native(
         "App Locker",
         options,
-        Box::new(|_cc| Ok(Box::new(AppLockerGui::default()))),
+        Box::new(|cc| {
+            configure_style(&cc.egui_ctx);
+            Ok(Box::new(AppLockerGui::default()))
+        }),
     )
     .map_err(|e| anyhow!("GUI Error: {}", e))
+}
+
+fn configure_style(ctx: &egui::Context) {
+    let mut style = (*ctx.style()).clone();
+    style.spacing.item_spacing = egui::vec2(10.0, 8.0);
+    style.spacing.button_padding = egui::vec2(12.0, 6.0);
+    style.visuals.window_rounding = egui::Rounding::same(10.0);
+    style.visuals.widgets.noninteractive.rounding = egui::Rounding::same(8.0);
+    style.visuals.widgets.inactive.rounding = egui::Rounding::same(6.0);
+    style.visuals.widgets.hovered.rounding = egui::Rounding::same(6.0);
+    style.visuals.widgets.active.rounding = egui::Rounding::same(6.0);
+    ctx.set_style(style);
 }
 
 #[derive(Default)]
@@ -37,6 +52,8 @@ struct AppLockerGui {
     new_app_name: String,
     new_passphrase: String,
     new_confirm_passphrase: String,
+    new_move_existing: bool,
+    new_delete_original: bool,
 
     // Import Host Data Panel State
     import_app: Option<String>,
@@ -247,63 +264,126 @@ impl eframe::App for AppLockerGui {
             // New Vault Modal / Panel
             if self.show_new_modal {
                 ui.add_space(10.0);
-                ui.separator();
-                ui.heading("Create New App Vault");
+                egui::Frame::group(ui.style())
+                    .inner_margin(egui::Margin::same(14.0))
+                    .show(ui, |ui| {
+                        ui.heading("Create New App Vault");
+                        ui.add_space(6.0);
 
-                ui.horizontal(|ui| {
-                    ui.label("App Name:");
-                    ui.text_edit_singleline(&mut self.new_app_name);
-                });
+                        egui::Grid::new("new_vault_grid")
+                            .num_columns(2)
+                            .spacing([12.0, 8.0])
+                            .show(ui, |ui| {
+                                ui.label("App Name:");
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut self.new_app_name)
+                                        .desired_width(240.0)
+                                        .hint_text("e.g. brave, code, gedit"),
+                                );
+                                ui.end_row();
 
-                ui.horizontal(|ui| {
-                    ui.label("Passphrase:");
-                    ui.add(egui::TextEdit::singleline(&mut self.new_passphrase).password(true));
-                });
+                                ui.label("Passphrase:");
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut self.new_passphrase)
+                                        .password(true)
+                                        .desired_width(240.0),
+                                );
+                                ui.end_row();
 
-                ui.horizontal(|ui| {
-                    ui.label("Confirm:");
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.new_confirm_passphrase).password(true),
-                    );
-                });
+                                ui.label("Confirm:");
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut self.new_confirm_passphrase)
+                                        .password(true)
+                                        .desired_width(240.0),
+                                );
+                                ui.end_row();
+                            });
 
-                ui.horizontal(|ui| {
-                    if ui.button("Create Vault & Shortcut").clicked() {
-                        let name = self.new_app_name.trim().to_string();
-                        if let Err(e) = config::validate_app_name(&name) {
-                            self.status_msg = e.to_string();
-                        } else if self.new_passphrase.is_empty() {
-                            self.status_msg = "Passphrase cannot be empty.".to_string();
-                        } else if self.new_passphrase != self.new_confirm_passphrase {
-                            self.status_msg = "Passphrases do not match.".to_string();
-                        } else {
-                            let vault_path = config.get_vault_path(&name);
-                            match vault::init_vault_with_passphrase(
-                                &vault_path,
-                                &self.new_passphrase,
-                            ) {
-                                Ok(_) => {
-                                    let _ = shortcut::create_desktop_shortcut(&name, None);
-                                    self.status_msg = format!(
-                                        "Vault '{}' & Desktop Shortcut created successfully!",
-                                        name
-                                    );
-                                    self.show_new_modal = false;
-                                    self.new_app_name.clear();
-                                    self.new_passphrase.clear();
-                                    self.new_confirm_passphrase.clear();
-                                }
-                                Err(e) => {
-                                    self.status_msg = format!("Error creating vault: {}", e);
+                        ui.add_space(4.0);
+                        ui.checkbox(
+                            &mut self.new_move_existing,
+                            "Move / import existing host app data into this vault",
+                        );
+                        if self.new_move_existing {
+                            ui.indent("move_existing_indent", |ui| {
+                                ui.checkbox(
+                                    &mut self.new_delete_original,
+                                    "Delete original unencrypted host files after import",
+                                );
+                            });
+                        }
+
+                        ui.add_space(8.0);
+                        ui.horizontal(|ui| {
+                            let create_btn = egui::Button::new(
+                                egui::RichText::new("Create Vault & Shortcut").strong(),
+                            )
+                            .fill(egui::Color32::from_rgb(37, 99, 235));
+                            if ui.add(create_btn).clicked() {
+                                let name = self.new_app_name.trim().to_string();
+                                if let Err(e) = config::validate_app_name(&name) {
+                                    self.status_msg = e.to_string();
+                                } else if self.new_passphrase.is_empty() {
+                                    self.status_msg = "Passphrase cannot be empty.".to_string();
+                                } else if self.new_passphrase != self.new_confirm_passphrase {
+                                    self.status_msg = "Passphrases do not match.".to_string();
+                                } else {
+                                    let vault_path = config.get_vault_path(&name);
+                                    let mount_path = config.get_mount_path(&name);
+                                    match vault::init_vault_with_passphrase(
+                                        &vault_path,
+                                        &self.new_passphrase,
+                                    ) {
+                                        Ok(_) => {
+                                            if self.new_move_existing {
+                                                let target_subpath =
+                                                    sandbox::resolve_known_app_dir(&name, &name);
+                                                match vault::mount_vault_with_passphrase(
+                                                    &vault_path,
+                                                    &mount_path,
+                                                    &self.new_passphrase,
+                                                ) {
+                                                    Ok(guard) => {
+                                                        let _ = vault::import_app_data(
+                                                            &guard.mount_path,
+                                                            &target_subpath,
+                                                            self.new_delete_original,
+                                                        );
+                                                        drop(guard);
+                                                    }
+                                                    Err(e) => {
+                                                        self.status_msg = format!(
+                                                            "Vault created, but import failed: {}",
+                                                            e
+                                                        );
+                                                    }
+                                                }
+                                            }
+                                            let _ = shortcut::create_desktop_shortcut(&name, None);
+                                            self.status_msg = format!(
+                                                "Vault '{}' & Desktop Shortcut created successfully!",
+                                                name
+                                            );
+                                            self.show_new_modal = false;
+                                            self.new_app_name.clear();
+                                            self.new_passphrase.clear();
+                                            self.new_confirm_passphrase.clear();
+                                            self.new_move_existing = false;
+                                            self.new_delete_original = false;
+                                        }
+                                        Err(e) => {
+                                            self.status_msg =
+                                                format!("Error creating vault: {}", e);
+                                        }
+                                    }
                                 }
                             }
-                        }
-                    }
 
-                    if ui.button("Cancel").clicked() {
-                        self.show_new_modal = false;
-                    }
-                });
+                            if ui.button("Cancel").clicked() {
+                                self.show_new_modal = false;
+                            }
+                        });
+                    });
             }
 
             // Import Host Data Panel
