@@ -30,8 +30,12 @@ Categories=Utility;Security;
 Terminal=false
 EOF
 
-cp "packaging/appimage/app-locker-rs.svg" "${APP_DIR}/app-locker-rs.svg"
-ln -sf "app-locker-rs.svg" "${APP_DIR}/.DirIcon"
+if command -v rsvg-convert >/dev/null 2>&1; then
+    rsvg-convert -w 256 -h 256 "packaging/appimage/app-locker-rs.svg" -o "${APP_DIR}/app-locker-rs.png"
+else
+    echo "Error: rsvg-convert not found. Install librsvg2-bin to convert SVG icon to PNG."
+    exit 1
+fi
 
 if ! command -v appimagetool >/dev/null 2>&1; then
     echo "Error: appimagetool not found in PATH."
