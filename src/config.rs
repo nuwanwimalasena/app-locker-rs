@@ -2,6 +2,7 @@ use anyhow::{anyhow, Result};
 use std::fs;
 use std::path::PathBuf;
 
+#[derive(Clone)]
 pub struct AppConfig {
     #[allow(dead_code)]
     pub base_dir: PathBuf,
@@ -36,6 +37,23 @@ impl AppConfig {
     pub fn get_mount_path(&self, app_name: &str) -> PathBuf {
         self.mounts_dir.join(app_name)
     }
+}
+
+/// Validates that `app_name` is a safe identifier (alphanumeric, `-`, `_`).
+pub fn validate_app_name(app_name: &str) -> Result<()> {
+    if app_name.is_empty() {
+        return Err(anyhow!("Application name cannot be empty."));
+    }
+    if !app_name
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return Err(anyhow!(
+            "Invalid application name '{}': only ASCII letters, digits, '-' and '_' are allowed.",
+            app_name
+        ));
+    }
+    Ok(())
 }
 
 /// Helper to locate system binaries in PATH or user directories.
@@ -75,4 +93,19 @@ pub fn find_binary(binary_name: &str) -> Result<PathBuf> {
         "Required system binary '{}' not found in PATH or standard locations.",
         binary_name
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_validate_app_name() {
+        assert!(validate_app_name("brave").is_ok());
+        assert!(validate_app_name("my-app_1").is_ok());
+        assert!(validate_app_name("").is_err());
+        assert!(validate_app_name("../etc").is_err());
+        assert!(validate_app_name("app/name").is_err());
+        assert!(validate_app_name("app name").is_err());
+    }
 }

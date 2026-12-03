@@ -7,9 +7,11 @@ pub fn create_desktop_shortcut(app_name: &str, exec: Option<&str>) -> Result<Pat
     let home_dir = dirs::home_dir()
         .ok_or_else(|| anyhow!("Could not resolve user home directory"))?;
 
-    // Determine current binary path
-    let current_exe = std::env::current_exe()
-        .context("Failed to get current executable path")?;
+    // Determine current binary path (prefer $APPIMAGE if running inside an AppImage)
+    let current_exe = match std::env::var("APPIMAGE") {
+        Ok(appimage_path) if !appimage_path.is_empty() => PathBuf::from(appimage_path),
+        _ => std::env::current_exe().context("Failed to get current executable path")?,
+    };
 
     let target_exec = exec.unwrap_or(app_name);
 

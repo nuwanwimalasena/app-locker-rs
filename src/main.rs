@@ -43,6 +43,10 @@ enum Commands {
         #[arg(short, long)]
         target_dir: Option<String>,
 
+        /// Disable network access inside the sandbox (--unshare-net)
+        #[arg(long)]
+        offline: bool,
+
         /// Arguments passed to the target application
         #[arg(last = true)]
         args: Vec<String>,
@@ -84,6 +88,10 @@ enum Commands {
         #[arg(short, long)]
         target_dir: Option<String>,
 
+        /// Disable network access inside the sandbox (--unshare-net)
+        #[arg(long)]
+        offline: bool,
+
         /// Arguments passed to the target application
         #[arg(last = true)]
         args: Vec<String>,
@@ -118,6 +126,7 @@ fn main() -> Result<()> {
             gui::run_gui()?;
         }
         Some(Commands::Desktop { app_name, exec }) => {
+            config::validate_app_name(&app_name)?;
             let path = shortcut::create_desktop_shortcut(&app_name, exec.as_deref())?;
             println!(
                 "[app-locker] Created desktop launcher with locked icon at: {}",
@@ -125,6 +134,7 @@ fn main() -> Result<()> {
             );
         }
         Some(Commands::Remove { app_name, force }) => {
+            config::validate_app_name(&app_name)?;
             let vault_path = config.get_vault_path(&app_name);
             if !vault_path.exists() {
                 println!("[app-locker] Vault for '{}' does not exist.", app_name);
@@ -152,11 +162,27 @@ fn main() -> Result<()> {
             app_name,
             exec,
             target_dir,
+            offline,
             args,
         }) => {
+            config::validate_app_name(&app_name)?;
             let target_exec = exec.unwrap_or_else(|| app_name.clone());
             let vault_path = config.get_vault_path(&app_name);
             let mount_path = config.get_mount_path(&app_name);
+
+            // If vault is already mounted, launch directly without taking unmount ownership
+            if vault::is_mounted(&mount_path) {
+                let guard = vault::VaultGuard::new_unowned(mount_path.clone());
+                let _ = sandbox::run_sandboxed_app(
+                    &app_name,
+                    &target_exec,
+                    &args,
+                    &guard.mount_path,
+                    target_dir.as_deref(),
+                    offline,
+                );
+                return Ok(());
+            }
 
             // Step 1: Prompt for password using Zenity GUI dialog
             let title = format!("Unlock {} Vault", app_name);
@@ -173,6 +199,7 @@ fn main() -> Result<()> {
                         &args,
                         &guard.mount_path,
                         target_dir.as_deref(),
+                        offline,
                     )
                     .map(|_| ());
                 }
@@ -198,6 +225,7 @@ fn main() -> Result<()> {
                 &args,
                 &guard.mount_path,
                 target_dir.as_deref(),
+                offline,
             );
 
             // Step 4: VaultGuard drops automatically here, unmounting
@@ -207,8 +235,10 @@ fn main() -> Result<()> {
             app_name,
             exec,
             target_dir,
+            offline,
             args,
         }) => {
+            config::validate_app_name(&app_name)?;
             let target_exec = exec.unwrap_or_else(|| app_name.clone());
             let vault_path = config.get_vault_path(&app_name);
             let mount_path = config.get_mount_path(&app_name);
@@ -223,6 +253,7 @@ fn main() -> Result<()> {
                 &args,
                 &guard.mount_path,
                 target_dir.as_deref(),
+                offline,
             );
 
             match status {
@@ -240,6 +271,7 @@ fn main() -> Result<()> {
             drop(guard);
         }
         Some(Commands::Init { app_name }) => {
+            config::validate_app_name(&app_name)?;
             let vault_path = config.get_vault_path(&app_name);
             vault::ensure_vault_initialized(&vault_path, &app_name)?;
         }
@@ -258,8 +290,7 @@ fn main() -> Result<()> {
                 if path.is_dir() {
                     let app = entry.file_name().to_string_lossy().to_string();
                     let mount_path = config.get_mount_path(&app);
-                    let is_mounted = mount_path.exists()
-                        && fs::read_dir(&mount_path).map_or(false, |mut i| i.next().is_some());
+                    let is_mounted = vault::is_mounted(&mount_path);
 
                     let status = if is_mounted {
                         "MOUNTED (UNLOCKED)"
@@ -281,6 +312,7 @@ fn main() -> Result<()> {
             }
         }
         Some(Commands::Lock { app_name }) => {
+            config::validate_app_name(&app_name)?;
             let mount_path = config.get_mount_path(&app_name);
             if !mount_path.exists() {
                 println!("App '{}' is not currently mounted.", app_name);

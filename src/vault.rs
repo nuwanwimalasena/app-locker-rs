@@ -13,6 +13,7 @@ use crate::shortcut;
 pub struct VaultGuard {
     pub mount_path: PathBuf,
     pub is_mounted: bool,
+    pub owns_mount: bool,
 }
 
 impl VaultGuard {
@@ -20,6 +21,16 @@ impl VaultGuard {
         Self {
             mount_path,
             is_mounted: true,
+            owns_mount: true,
+        }
+    }
+
+    /// Creates a guard for an already-mounted vault that will NOT unmount on Drop.
+    pub fn new_unowned(mount_path: PathBuf) -> Self {
+        Self {
+            mount_path,
+            is_mounted: true,
+            owns_mount: false,
         }
     }
 
@@ -74,7 +85,7 @@ impl VaultGuard {
 
 impl Drop for VaultGuard {
     fn drop(&mut self) {
-        if self.is_mounted {
+        if self.is_mounted && self.owns_mount {
             if let Err(e) = self.unmount() {
                 eprintln!("[app-locker] Error during Drop unmount: {:#}", e);
             }
@@ -222,12 +233,50 @@ pub fn ensure_vault_initialized(vault_path: &Path, app_name: &str) -> Result<()>
     Ok(())
 }
 
+/// Checks whether a given path is currently an active mountpoint according to `/proc/mounts`.
+pub fn is_mounted(target_path: &Path) -> bool {
+    let target_canonical = target_path.canonicalize().unwrap_or_else(|_| target_path.to_path_buf());
+    if let Ok(mounts) = fs::read_to_string("/proc/mounts") {
+        for line in mounts.lines() {
+            let parts: Vec<&str> = line.split_whitespace().collect();
+            if parts.len() >= 2 {
+                let mounted_path = Path::new(parts[1]);
+                if mounted_path == target_path || mounted_path.canonicalize().ok() == Some(target_canonical.clone()) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
 /// Mounts an encrypted vault with an explicit passphrase, returning a `VaultGuard`.
 pub fn mount_vault_with_passphrase(
     vault_path: &Path,
     mount_path: &Path,
     passphrase: &str,
 ) -> Result<VaultGuard> {
+    if is_mounted(mount_path) {
+        println!(
+            "[app-locker] Vault is already mounted at {}.",
+            mount_path.display()
+        );
+        return Ok(VaultGuard::new(mount_path.to_path_buf()));
+    }
+
+    if mount_path.exists() {
+        // If directory exists while unmounted, check and remove any stale leftover files
+        if let Ok(mut entries) = fs::read_dir(mount_path) {
+            if entries.next().is_some() {
+                println!(
+                    "[app-locker] Cleaning up stale contents in unmounted directory: {}",
+                    mount_path.display()
+                );
+                let _ = fs::remove_dir_all(mount_path);
+            }
+        }
+    }
+
     if !mount_path.exists() {
         fs::create_dir_all(mount_path).with_context(|| {
             format!(

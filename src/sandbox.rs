@@ -11,6 +11,7 @@ pub fn run_sandboxed_app(
     app_args: &[String],
     mount_path: &Path,
     custom_target_dir: Option<&str>,
+    offline: bool,
 ) -> Result<ExitStatus> {
     let bwrap_bin = find_binary("bwrap")?;
     let target_bin = find_binary(app_exec)
@@ -58,11 +59,38 @@ pub fn run_sandboxed_app(
     cmd.arg("--tmpfs").arg("/tmp"); // Isolated /tmp
     cmd.arg("--tmpfs").arg("/dev/shm"); // Isolated shared memory for browser IPC / GPU rendering
     cmd.arg("--unshare-pid"); // Isolated PID namespace
+    cmd.arg("--unshare-ipc"); // Isolated IPC namespace
+    cmd.arg("--unshare-uts"); // Isolated UTS (hostname) namespace
+    cmd.arg("--cap-drop").arg("ALL"); // Drop all Linux capabilities
+    cmd.arg("--new-session"); // Create new terminal session (prevents TIOCSTI injection)
     cmd.arg("--die-with-parent"); // Ensure sandbox dies with parent
+    if offline {
+        cmd.arg("--unshare-net");
+    }
 
-    // Vault Binds for target app configuration & data
-    cmd.arg("--bind").arg(mount_path).arg(&target_config_dir);
-    cmd.arg("--bind").arg(mount_path).arg(&target_data_dir);
+    // Vault Binds for target app configuration, data, and cache
+    let vault_config_dir = mount_path.join("config");
+    let vault_data_dir = mount_path.join("data");
+    let vault_cache_dir = mount_path.join("cache");
+    fs::create_dir_all(&vault_config_dir)?;
+    fs::create_dir_all(&vault_data_dir)?;
+    fs::create_dir_all(&vault_cache_dir)?;
+
+    cmd.arg("--bind").arg(&vault_config_dir).arg(&target_config_dir);
+    cmd.arg("--bind").arg(&vault_data_dir).arg(&target_data_dir);
+
+    // GPU Hardware Acceleration Pass-through
+    cmd.arg("--dev-bind-try").arg("/dev/dri").arg("/dev/dri");
+
+    // PKI database (~/.pki) pass-through for NSS certificate handling in browsers
+    let pki_dir = home_dir.join(".pki");
+    let _ = fs::create_dir_all(&pki_dir);
+    cmd.arg("--bind-try").arg(&pki_dir).arg(&pki_dir);
+
+    // Cache directory bound inside the encrypted vault so sensitive caches don't leak to host
+    let target_cache_dir = home_dir.join(".cache").join(&target_subpath);
+    let _ = fs::create_dir_all(&target_cache_dir);
+    cmd.arg("--bind").arg(&vault_cache_dir).arg(&target_cache_dir);
 
     // Desktop GUI & Environment Pass-through
     if let Ok(display) = std::env::var("DISPLAY") {
@@ -83,7 +111,18 @@ pub fn run_sandboxed_app(
 
     if let Ok(xdg_runtime) = std::env::var("XDG_RUNTIME_DIR") {
         cmd.arg("--setenv").arg("XDG_RUNTIME_DIR").arg(&xdg_runtime);
-        cmd.arg("--bind-try").arg(&xdg_runtime).arg(&xdg_runtime);
+        cmd.arg("--dir").arg(&xdg_runtime);
+
+        // Selectively bind only display/audio sockets instead of the entire XDG_RUNTIME_DIR
+        let runtime_path = Path::new(&xdg_runtime);
+        if let Ok(wayland) = std::env::var("WAYLAND_DISPLAY") {
+            let wayland_sock = runtime_path.join(&wayland);
+            cmd.arg("--ro-bind-try").arg(&wayland_sock).arg(&wayland_sock);
+        }
+        for sock in ["pipewire-0", "pulse"] {
+            let sock_path = runtime_path.join(sock);
+            cmd.arg("--bind-try").arg(&sock_path).arg(&sock_path);
+        }
     }
 
     if let Ok(dbus) = std::env::var("DBUS_SESSION_BUS_ADDRESS") {
@@ -92,7 +131,7 @@ pub fn run_sandboxed_app(
             .arg(dbus);
     }
 
-    // Preserve UI aesthetics / font bindings
+    // Preserve UI aesthetics / font bindings & GTK settings
     cmd.arg("--ro-bind-try")
         .arg("/usr/share/fonts")
         .arg("/usr/share/fonts");
@@ -103,6 +142,9 @@ pub fn run_sandboxed_app(
     cmd.arg("--ro-bind-try")
         .arg("/usr/share/themes")
         .arg("/usr/share/themes");
+    cmd.arg("--ro-bind-try")
+        .arg(home_dir.join(".config/dconf"))
+        .arg(home_dir.join(".config/dconf"));
 
     // Pass environment variables
     if let Ok(lang) = std::env::var("LANG") {
@@ -159,5 +201,19 @@ fn resolve_known_app_dir(app_name: &str, app_exec: &str) -> String {
         "Code".to_string()
     } else {
         app_name.to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_resolve_known_app_dir() {
+        assert_eq!(resolve_known_app_dir("brave", "brave-browser"), "BraveSoftware");
+        assert_eq!(resolve_known_app_dir("chrome", "google-chrome"), "google-chrome");
+        assert_eq!(resolve_known_app_dir("chromium", "chromium"), "chromium");
+        assert_eq!(resolve_known_app_dir("vscode", "code"), "Code");
+        assert_eq!(resolve_known_app_dir("gedit", "gedit"), "gedit");
     }
 }

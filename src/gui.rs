@@ -2,7 +2,7 @@ use anyhow::{anyhow, Result};
 use eframe::egui;
 use std::fs;
 
-use crate::config::AppConfig;
+use crate::config::{self, AppConfig};
 use crate::sandbox;
 use crate::shortcut;
 use crate::vault;
@@ -25,6 +25,8 @@ pub fn run_gui() -> Result<()> {
 
 #[derive(Default)]
 struct AppLockerGui {
+    config: Option<AppConfig>,
+    config_error: Option<String>,
     passphrase_input: String,
     selected_app: Option<String>,
     confirm_remove_app: Option<String>,
@@ -39,16 +41,22 @@ struct AppLockerGui {
 
 impl eframe::App for AppLockerGui {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        let config = match AppConfig::new() {
-            Ok(c) => c,
-            Err(e) => {
-                egui::CentralPanel::default().show(ctx, |ui| {
-                    ui.heading("Error initializing AppLocker configuration");
-                    ui.label(e.to_string());
-                });
-                return;
+        if self.config.is_none() && self.config_error.is_none() {
+            match AppConfig::new() {
+                Ok(c) => self.config = Some(c),
+                Err(e) => self.config_error = Some(e.to_string()),
             }
-        };
+        }
+
+        if let Some(ref err) = self.config_error {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.heading("Error initializing AppLocker configuration");
+                ui.label(err);
+            });
+            return;
+        }
+
+        let config = self.config.as_ref().unwrap().clone();
 
         egui::CentralPanel::default().show(ctx, |ui| {
             ui.horizontal(|ui| {
@@ -76,9 +84,7 @@ impl eframe::App for AppLockerGui {
                         if entry.path().is_dir() {
                             let name = entry.file_name().to_string_lossy().to_string();
                             let mount_path = config.get_mount_path(&name);
-                            let is_mounted = mount_path.exists()
-                                && fs::read_dir(&mount_path)
-                                    .map_or(false, |mut i| i.next().is_some());
+                            let is_mounted = vault::is_mounted(&mount_path);
                             vaults.push((name, is_mounted));
                         }
                     }
@@ -247,8 +253,8 @@ impl eframe::App for AppLockerGui {
                 ui.horizontal(|ui| {
                     if ui.button("Create Vault & Shortcut").clicked() {
                         let name = self.new_app_name.trim().to_string();
-                        if name.is_empty() {
-                            self.status_msg = "App name cannot be empty.".to_string();
+                        if let Err(e) = config::validate_app_name(&name) {
+                            self.status_msg = e.to_string();
                         } else if self.new_passphrase.is_empty() {
                             self.status_msg = "Passphrase cannot be empty.".to_string();
                         } else if self.new_passphrase != self.new_confirm_passphrase {
@@ -298,8 +304,15 @@ impl AppLockerGui {
                 self.status_msg = format!("Vault '{}' mounted. Spawning sandboxed app...", app);
                 let app_exec = app.clone();
                 std::thread::spawn(move || {
-                    let _ =
-                        sandbox::run_sandboxed_app(&app, &app_exec, &[], &guard.mount_path, None);
+                    let _ = sandbox::run_sandboxed_app(
+                        &app,
+                        &app_exec,
+                        &[],
+                        &guard.mount_path,
+                        None,
+                        false,
+                    );
+                    drop(guard);
                 });
                 self.selected_app = None;
                 self.passphrase_input.clear();
