@@ -325,3 +325,67 @@ pub fn mount_vault(vault_path: &Path, mount_path: &Path, app_name: &str) -> Resu
 
     Ok(guard)
 }
+
+/// Recursively copies a directory's contents from `src` to `dst`.
+fn copy_dir_all(src: &Path, dst: &Path) -> Result<()> {
+    fs::create_dir_all(dst)?;
+    for entry in fs::read_dir(src)? {
+        let entry = entry?;
+        let ty = entry.file_type()?;
+        let dst_path = dst.join(entry.file_name());
+        if ty.is_dir() {
+            copy_dir_all(&entry.path(), &dst_path)?;
+        } else if ty.is_file() {
+            fs::copy(entry.path(), &dst_path)?;
+        }
+    }
+    Ok(())
+}
+
+/// Moves or copies an existing host application's config, data, and cache into a mounted vault.
+pub fn import_app_data(
+    mount_path: &Path,
+    target_subpath: &str,
+    delete_original: bool,
+) -> Result<()> {
+    let home_dir =
+        dirs::home_dir().ok_or_else(|| anyhow!("Could not resolve user home directory"))?;
+
+    let mappings = [
+        (home_dir.join(".config").join(target_subpath), mount_path.join("config"), "config"),
+        (home_dir.join(".local/share").join(target_subpath), mount_path.join("data"), "data"),
+        (home_dir.join(".cache").join(target_subpath), mount_path.join("cache"), "cache"),
+    ];
+
+    let mut imported_any = false;
+    for (src, dst, label) in &mappings {
+        if src.exists() && src.is_dir() {
+            println!(
+                "[app-locker] Importing {} from {} -> {}...",
+                label,
+                src.display(),
+                dst.display()
+            );
+            copy_dir_all(src, dst).with_context(|| {
+                format!("Failed to copy {} from {}", label, src.display())
+            })?;
+            imported_any = true;
+
+            if delete_original {
+                fs::remove_dir_all(src).with_context(|| {
+                    format!("Failed to remove original {} at {}", label, src.display())
+                })?;
+                println!("[app-locker] Removed unencrypted host {}: {}", label, src.display());
+            }
+        }
+    }
+
+    if !imported_any {
+        println!(
+            "[app-locker] No existing host directories found for '{}' (~/.config, ~/.local/share, ~/.cache).",
+            target_subpath
+        );
+    }
+
+    Ok(())
+}

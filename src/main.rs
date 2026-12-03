@@ -114,6 +114,25 @@ enum Commands {
         /// Target application name
         app_name: String,
     },
+
+    /// Move or copy an existing application's host config/data/cache into an encrypted vault
+    #[command(name = "import", alias = "migrate")]
+    Import {
+        /// Target application name (e.g. brave, gedit, code)
+        app_name: String,
+
+        /// Custom binary path or executable name (defaults to app_name if omitted)
+        #[arg(short, long)]
+        exec: Option<String>,
+
+        /// Override target config directory name under ~/.config/ and ~/.local/share/
+        #[arg(short, long)]
+        target_dir: Option<String>,
+
+        /// Delete original unencrypted host directories after successful import
+        #[arg(long)]
+        delete_original: bool,
+    },
 }
 
 fn main() -> Result<()> {
@@ -321,6 +340,32 @@ fn main() -> Result<()> {
 
             let mut guard = vault::VaultGuard::new(mount_path);
             guard.unmount()?;
+        }
+        Some(Commands::Import {
+            app_name,
+            exec,
+            target_dir,
+            delete_original,
+        }) => {
+            config::validate_app_name(&app_name)?;
+            let target_exec = exec.unwrap_or_else(|| app_name.clone());
+            let target_subpath = match target_dir {
+                Some(dir) => dir,
+                None => sandbox::resolve_known_app_dir(&app_name, &target_exec),
+            };
+
+            let vault_path = config.get_vault_path(&app_name);
+            let mount_path = config.get_mount_path(&app_name);
+
+            vault::ensure_vault_initialized(&vault_path, &app_name)?;
+            let guard = vault::mount_vault(&vault_path, &mount_path, &app_name)?;
+
+            vault::import_app_data(&guard.mount_path, &target_subpath, delete_original)?;
+            println!(
+                "[app-locker] Finished importing '{}' into encrypted vault.",
+                app_name
+            );
+            drop(guard);
         }
     }
 

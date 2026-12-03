@@ -37,6 +37,12 @@ struct AppLockerGui {
     new_app_name: String,
     new_passphrase: String,
     new_confirm_passphrase: String,
+
+    // Import Host Data Panel State
+    import_app: Option<String>,
+    import_passphrase: String,
+    import_target_dir: String,
+    import_delete_original: bool,
 }
 
 impl eframe::App for AppLockerGui {
@@ -156,9 +162,20 @@ impl eframe::App for AppLockerGui {
                                                         }
                                                     }
                                                 }
-                                            } else if ui.button("Unlock & Launch").clicked() {
-                                                self.selected_app = Some(app_name.clone());
-                                                self.passphrase_input.clear();
+                                            } else {
+                                                if ui.button("📥 Import").clicked() {
+                                                    self.import_app = Some(app_name.clone());
+                                                    self.import_passphrase.clear();
+                                                    self.import_target_dir =
+                                                        sandbox::resolve_known_app_dir(
+                                                            &app_name, &app_name,
+                                                        );
+                                                    self.import_delete_original = false;
+                                                }
+                                                if ui.button("Unlock & Launch").clicked() {
+                                                    self.selected_app = Some(app_name.clone());
+                                                    self.passphrase_input.clear();
+                                                }
                                             }
                                         },
                                     );
@@ -285,6 +302,78 @@ impl eframe::App for AppLockerGui {
 
                     if ui.button("Cancel").clicked() {
                         self.show_new_modal = false;
+                    }
+                });
+            }
+
+            // Import Host Data Panel
+            if let Some(ref app) = self.import_app.clone() {
+                ui.add_space(10.0);
+                ui.separator();
+                ui.heading(format!("Import Host Data into '{}'", app));
+
+                ui.horizontal(|ui| {
+                    ui.label("Passphrase:");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.import_passphrase)
+                            .password(true)
+                            .hint_text("Enter vault passphrase"),
+                    );
+                });
+
+                ui.horizontal(|ui| {
+                    ui.label("Host Dir:");
+                    ui.text_edit_singleline(&mut self.import_target_dir);
+                });
+
+                ui.checkbox(
+                    &mut self.import_delete_original,
+                    "Delete original unencrypted host files after import",
+                );
+
+                ui.horizontal(|ui| {
+                    if ui.button("📥 Import Data").clicked() {
+                        let vault_path = config.get_vault_path(app);
+                        let mount_path = config.get_mount_path(app);
+                        let target_subpath = self.import_target_dir.trim().to_string();
+                        if target_subpath.is_empty() {
+                            self.status_msg = "Host directory name cannot be empty.".to_string();
+                        } else {
+                            match vault::mount_vault_with_passphrase(
+                                &vault_path,
+                                &mount_path,
+                                &self.import_passphrase,
+                            ) {
+                                Ok(guard) => {
+                                    match vault::import_app_data(
+                                        &guard.mount_path,
+                                        &target_subpath,
+                                        self.import_delete_original,
+                                    ) {
+                                        Ok(_) => {
+                                            self.status_msg = format!(
+                                                "Imported '{}' data into vault '{}'.",
+                                                target_subpath, app
+                                            );
+                                            self.import_app = None;
+                                            self.import_passphrase.clear();
+                                        }
+                                        Err(e) => {
+                                            self.status_msg = format!("Import failed: {}", e);
+                                        }
+                                    }
+                                    drop(guard);
+                                }
+                                Err(e) => {
+                                    self.status_msg = format!("Mount failed: {}", e);
+                                }
+                            }
+                        }
+                    }
+
+                    if ui.button("Cancel").clicked() {
+                        self.import_app = None;
+                        self.import_passphrase.clear();
                     }
                 });
             }

@@ -25,16 +25,12 @@ Type=Application
 Name=App Locker
 Comment=Isolated, encrypted application launcher
 Exec=app-locker-rs
-Icon=security-high
+Icon=app-locker-rs
 Categories=Utility;Security;
 Terminal=false
 EOF
 
-# Create a minimal placeholder icon if none is provided
-if [ ! -f "${APP_DIR}/security-high.png" ]; then
-    # 1x1 transparent PNG fallback; replace with a real 256x256 icon for releases
-    printf '\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15c4\x00\x00\x00\nIDATx\x9cc\x00\x01\x00\x00\x05\x00\x01\r\n-\xb4\x00\x00\x00\x00IEND\xaeB`\x82' > "${APP_DIR}/security-high.png"
-fi
+cp "packaging/appimage/app-locker-rs.svg" "${APP_DIR}/app-locker-rs.svg"
 
 if ! command -v appimagetool >/dev/null 2>&1; then
     echo "Error: appimagetool not found in PATH."

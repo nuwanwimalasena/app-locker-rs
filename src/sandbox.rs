@@ -187,7 +187,7 @@ pub fn run_sandboxed_app(
 }
 
 /// Helper to map common application names to their standard config subdirectories.
-fn resolve_known_app_dir(app_name: &str, app_exec: &str) -> String {
+pub fn resolve_known_app_dir(app_name: &str, app_exec: &str) -> String {
     let lower_name = app_name.to_lowercase();
     let lower_exec = app_exec.to_lowercase();
 
