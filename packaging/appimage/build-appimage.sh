@@ -31,6 +31,7 @@ Terminal=false
 EOF
 
 cp "packaging/appimage/app-locker-rs.svg" "${APP_DIR}/app-locker-rs.svg"
+ln -sf "app-locker-rs.svg" "${APP_DIR}/.DirIcon"
 
 if ! command -v appimagetool >/dev/null 2>&1; then
     echo "Error: appimagetool not found in PATH."
